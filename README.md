@@ -107,10 +107,56 @@ Each review has: `rating`, `title`, `text`, `parent_asin` (product ID), `user_id
 
 | File | Size | Contents | Role in the agent |
 |---|---|---|---|
-| `Appliances.jsonl` | 886 MB | **about 2.1 million reviews** of **about 94,000 products** | Raw review data; `prepare_data.py` reads it |
-| `meta_Appliances.jsonl` | 272 MB | Product details (titles, categories) for those 94,000 products | Gives each product its real name, so a question like "this coffee maker" finds the right product |
+| `Appliances.jsonl` | 886 MB | **2,128,605 reviews** of **94,327 products** | Raw review data; `prepare_data.py` reads it |
+| `meta_Appliances.jsonl` | 272 MB | Product details (titles, categories) for those 94,327 products | Gives each product its real name, so a question like "this coffee maker" finds the right product |
 | `appliances_sample.jsonl` | 2.6 MB | **4,982 reviews** of the **10 most-reviewed products** | What the agent actually analyses (scored, embedded and stored in Qdrant) |
 | **Total** | **about 1.1 GB** | | |
+
+### What each file contains
+
+**1. `Appliances.jsonl`: the reviews (2,128,605)**
+One line per customer review, in JSON format. Fields:
+
+| Field | Meaning | Example |
+|---|---|---|
+| `rating` | Star rating, 1–5 | `2.0` |
+| `title` | Review headline | "Stopped working after 3 months" |
+| `text` | Full review written by the customer | "The pump started making noise..." |
+| `parent_asin` | Product ID; links the review to the product file | `B09YC8YCV6` |
+| `asin` | ID of the exact variant bought (color/size) | `B09YC8YCV6` |
+| `user_id` | Anonymous reviewer ID | `AGBFYI2DD...` |
+| `timestamp` | When the review was posted (Unix time, ms) | `1588687728923` |
+| `helpful_vote` | How many shoppers marked the review helpful | `32` |
+| `verified_purchase` | Whether Amazon confirmed the purchase | `true` |
+| `images` | Photos attached by the reviewer | `[]` |
+
+**2. `meta_Appliances.jsonl`: the products (94,327)**
+One line per product, with no reviews in it. Fields include `title` (product name), `store` (brand),
+`main_category`, `categories` (e.g. Appliances › Refrigerators, Freezers & Ice Makers › Ice Makers),
+`average_rating`, `rating_number` (Amazon's total ratings count), `price`, `features`, `description`,
+`details` (brand, model, capacity, wattage...), `images`, `videos` and `bought_together`.
+The agent uses it only for product names, joined to reviews through `parent_asin`.
+
+**3. `appliances_sample.jsonl`: the working sample (4,982 reviews)**
+Built by `prepare_data.py` from the two files above: the 10 most-reviewed products, up to 500 reviews each,
+reviews under 5 words removed. Each row keeps `rating`, `title`, `text`, `parent_asin`, `helpful_vote`,
+`verified_purchase` and `timestamp`, and adds:
+- `review_id`: a stable ID such as `Ra0fb2b9fd3`, which the report cites
+- `product_title`: the product name from the metadata file
+
+When `index_reviews.py` stores these in Qdrant, each review also gets a `sentiment` label
+(negative / mixed / positive) and `sentiment_score` from the Hugging Face model, plus a 384-number
+meaning vector used for clustering and search.
+
+### Total number of reviews
+
+| | Reviews |
+|---|---|
+| Full Appliances dataset (`Appliances.jsonl`) | **2,128,605** |
+| Analysed by the agent (`appliances_sample.jsonl`) | **4,982** (a subset of the 2,128,605, not extra reviews) |
+| Product file (`meta_Appliances.jsonl`) | 0 (94,327 products, no reviews) |
+
+The full-file count was measured by counting every line of `Appliances.jsonl` (one line = one review).
 
 ### Datasets removed, and why
 
@@ -130,8 +176,8 @@ weren't used, freeing about 17.5 GB. They can be downloaded again from Hugging F
 
 ### Why Appliances
 
-1. **Enough reviews per product.** Appliances averages **about 22 reviews per product**
-   (2.1M reviews ÷ 94K products), compared with 4–8 for the small categories. The agent groups *one product's*
+1. **Enough reviews per product.** Appliances averages **about 22.6 reviews per product**
+   (2,128,605 reviews ÷ 94,327 products), compared with 4–8 for the small categories. The agent groups *one product's*
    complaints into themes, so it needs many reviews per product. Each of the 10 products in the sample has
    about 500 reviews, and 95–243 of those are 1–2 stars.
 2. **Concrete, fixable complaints.** Appliance reviews describe specific problems (leaks, pump failures,
