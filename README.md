@@ -287,13 +287,21 @@ The most helpful-voted negative reviews point to the same issues, for example:
 
 *These counts come from simple keyword matching, not from the agent.*
 
-### 6b. Agent output
+### 6b. Agent output (real run, December 2, 2026)
 
-Example question: **"Why do customers dislike this Cuisinart coffee maker?"**
+**Question:** "What do customers love about this product?"
+**Product:** Linda's Essentials Silicone Stove Gap Covers (2 Pack), 496 reviews, average rating 3.13
+**Model sentiment:** 278 negative, 19 mixed, 199 positive
 
-> **To fill in after the first full run:** paste the report, theme chart and agent steps from the Gradio app here
-> (Report, Themes and Agent steps tabs). Each theme will appear as
-> `### <theme name> (<N> reviews)` followed by cited review IDs like `[Ra0fb2b9fd3]`.
+The agent switched to **praise mode**, grouped the positive reviews by meaning, and found two themes:
+
+| Theme | Reviews | % of positive reviews | Avg rating | Added by digging | Status |
+|---|---|---|---|---|---|
+| Perfect Fit and Easy Cleaning | 68 | 41.2% | 4.96 | 0 | ok |
+| Easy Installation and Effective Spill Prevention | 65 | 39.4% | 4.94 | 0 | ok |
+
+Both themes had more than the 8-review minimum, so the dig-deeper loop correctly did not need to run.
+The Qdrant collection holds all **4,982** reviews as 384-number vectors compared by cosine similarity (status: green).
 
 ---
 

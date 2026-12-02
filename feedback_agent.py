@@ -45,7 +45,12 @@ load_dotenv()
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
 COLLECTION = os.getenv("QDRANT_COLLECTION", "reviews")
 EMBED_MODEL = os.getenv("EMBED_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
-LLM_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+# Which LLM DSPy uses. Any LiteLLM model string works, for example:
+#   openai/gpt-4o-mini              (paid, needs OPENAI_API_KEY)  <- default
+#   groq/llama-3.3-70b-versatile    (free tier, needs GROQ_API_KEY from console.groq.com)
+#   gemini/gemini-2.0-flash         (free tier, needs GEMINI_API_KEY from aistudio.google.com)
+#   ollama_chat/llama3.1            (free, runs locally with Ollama, no key)
+LLM_MODEL = os.getenv("LLM_MODEL") or f"openai/{os.getenv('OPENAI_MODEL', 'gpt-4o-mini')}"
 
 MIN_EVIDENCE = int(os.getenv("MIN_EVIDENCE", "8"))
 MAX_DIG_ROUNDS = int(os.getenv("MAX_DIG_ROUNDS", "3"))
@@ -276,12 +281,21 @@ def _reviews_json(rows, n=350):
     )
 
 
+def make_llm():
+    """The single place the agent connects to an LLM (all DSPy steps go through it)."""
+    provider = LLM_MODEL.split("/")[0]
+    kwargs = {"temperature": 0.2, "max_tokens": 3000}
+    key_env = {"openai": "OPENAI_API_KEY", "groq": "GROQ_API_KEY", "gemini": "GEMINI_API_KEY"}.get(provider)
+    if key_env and not os.getenv(key_env):
+        raise RuntimeError(f"{key_env} is not set. Add it to your .env file (LLM_MODEL={LLM_MODEL}).")
+    if provider.startswith("ollama"):
+        kwargs["api_base"] = os.getenv("OLLAMA_API_BASE", "http://localhost:11434")
+    return dspy.LM(LLM_MODEL, **kwargs)
+
+
 class FeedbackAnalyst:
     def __init__(self, tools=None):
-        api_key = os.getenv("OPENAI_API_KEY")
-        if not api_key:
-            raise RuntimeError("OPENAI_API_KEY is not set. Add it to your .env file.")
-        dspy.configure(lm=dspy.LM(f"openai/{LLM_MODEL}", api_key=api_key, temperature=0.2, max_tokens=3000))
+        dspy.configure(lm=make_llm())
         self.tools = tools or ReviewTools()
         self.parse = dspy.ChainOfThought(ParseQuestion)
         self.name_theme = dspy.Predict(NameTheme)

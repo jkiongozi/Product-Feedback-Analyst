@@ -3,7 +3,7 @@
 **Project:** Product Feedback Analyst agent (BUAN 6341 Applied Machine Learning)
 **Author:** Janeth Kiongozi
 **Period covered:** November 30 – December 2, 2026
-**Status:** All incidents resolved except INC-10 (open, pending the first full end-to-end run)
+**Status:** All incidents resolved
 
 This report records the problems found while building and deploying the agent: what happened, why,
 how it was fixed, and what was changed to stop it happening again.
@@ -23,7 +23,7 @@ how it was fixed, and what was changed to stop it happening again.
 | INC-07 | Dec 1 | The assignment's example product (blender) is not in the chosen category | Low | Resolved (documented) |
 | INC-08 | Dec 1 | Remote test shell blocked, so the new code couldn't be run by the assistant | Medium | Worked around |
 | INC-09 | Dec 2 | Risk of exposing the OpenAI API key in a public GitHub repo | High | Prevented |
-| INC-10 | Dec 2 | Agent not yet run end-to-end with the real models | Medium | **Open** |
+| INC-10 | Dec 2 | Agent not yet run end-to-end with the real models | Medium | Resolved |
 
 Severity: **High** = would break the build, expose secrets, or fail the assignment requirements;
 **Medium** = blocks progress but has a workaround; **Low** = documentation or scope issue.
@@ -130,15 +130,14 @@ Severity: **High** = would break the build, expose secrets, or fail the assignme
 - **Prevention:** Check `git status` before every commit. If a key is ever pushed, revoke it immediately in the
   OpenAI dashboard; deleting the file afterwards is not enough, because it stays in the git history.
 
-## INC-10: Agent not yet run end-to-end (open)
+## INC-10: First end-to-end run with the real models
 
-- **What happened:** All components are installed and the sample is built (4,982 reviews), but `index_reviews.py`
-  and `app.py` have not yet completed a full run with the real models.
-- **Impact:** README Section 6b (agent output) is still a placeholder; small errors may appear on the first real run.
-- **Next steps:**
-  1. `python index_reviews.py` (score + load reviews into Qdrant)
-  2. `python app.py`, then ask "Why do customers dislike this Cuisinart coffee maker?"
-  3. Record any errors here, fix them, and paste the report into README Section 6b.
+- **What happened:** The agent had only been tested with stand-in tools (INC-08).
+- **Resolution:** On December 2, `index_reviews.py` loaded all 4,982 reviews into Qdrant (collection `reviews`,
+  4,982 points, 384-dimension cosine vectors, status green). `app.py` then answered "What do customers love about this
+  product?" for Linda's Essentials Silicone Stove Gap Covers: model sentiment 278 negative / 19 mixed / 199 positive,
+  two praise themes found (68 and 65 reviews). The result is recorded in README Section 6b.
+- **Status:** Resolved.
 
 ---
 
