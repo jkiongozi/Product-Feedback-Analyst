@@ -1,0 +1,11 @@
+dspy
+gradio
+qdrant-client
+sentence-transformers
+transformers
+torch
+scikit-learn
+pandas
+numpy
+plotly
+python-dotenv

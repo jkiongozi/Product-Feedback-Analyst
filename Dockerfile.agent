@@ -1,0 +1,17 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# CPU-only PyTorch keeps the image much smaller than the default GPU build
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+
+COPY requirements-agent.txt .
+RUN pip install --no-cache-dir -r requirements-agent.txt
+
+COPY prepare_data.py index_reviews.py feedback_agent.py app.py ./
+
+# Hugging Face models are cached here (mounted as a volume so they download once)
+ENV HF_HOME=/app/.hf_cache
+
+EXPOSE 7860
+CMD ["python", "app.py"]
