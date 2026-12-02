@@ -1,0 +1,282 @@
+# Product Feedback Analyst
+
+An AI agent that answers product-team questions such as **"Why do customers dislike this blender?"**
+It pulls a product's reviews, scores sentiment with a model, groups complaints into themes, digs
+deeper into themes with thin evidence, and writes a report that cites review IDs.
+
+**Course:** BUAN 6V99 mini-project, by Janeth Kiongozi
+**Category:** E-commerce
+**Data:** Amazon Reviews 2023 (McAuley Lab, UC San Diego), Appliances category
+
+---
+
+## 1. Main purpose
+
+Product teams have thousands of reviews per product, and reading them one by one doesn't scale.
+Star ratings show *that* customers are unhappy, but not *why*.
+
+This agent turns a plain-English question into an evidence-backed answer:
+
+1. It finds the product the question is about.
+2. It separates negative reviews using a sentiment model.
+3. It groups those reviews into **themes**, specific issues such as "stops working after a few months".
+4. It **checks its own evidence**: a theme with only a handful of reviews is treated as weak, so the
+   agent searches for more examples before reporting it.
+5. It writes a report in which **every theme shows how many reviews support it and cites real review IDs**,
+   so anyone can trace a claim back to what customers actually wrote.
+
+---
+
+## 2. Why it is an agent (tools / loop / check)
+
+| Requirement | How this project does it | Code |
+|---|---|---|
+| **Tool: review loader** | Loads a product's reviews from the Qdrant database (filtered by product and sentiment) | `load_reviews()` in `feedback_agent.py`; `prepare_data.py` |
+| **Tool: sentiment model** | Hugging Face model `distilbert-base-uncased-finetuned-sst-2-english`, run with PyTorch in batches (CPU or GPU), labels every review negative / mixed / positive | `index_reviews.py`, `sentiment_summary()` |
+| **Tool: semantic clustering** | Groups negative reviews by *meaning* using their embedding vectors stored in Qdrant + KMeans; the number of themes is chosen automatically (silhouette score) | `cluster_complaints()` |
+| **Tool: theme search** | Meaning-based search in Qdrant for more reviews about a single theme | `search_theme()` |
+| **Loop** | If a theme has fewer than 8 reviews (adjustable), the agent writes new search phrases, retrieves more reviews, has the LLM verify which ones truly match, and repeats up to 3 rounds | `FeedbackAnalyst.run()` |
+| **Check** | Every theme heading must show its review count, every theme must cite at least 3 of its own review IDs, and no invented IDs are allowed. A failing draft is rewritten; if it fails twice, a template report is used | `check_report()` |
+
+---
+
+## 3. How it works
+
+```mermaid
+flowchart TD
+    Q[Question in Gradio] --> P[DSPy planner: read question, plan analysis]
+    P --> F[find_product]
+    F --> L[load_reviews + sentiment_summary]
+    L --> C[cluster_complaints: group by meaning]
+    C --> N[DSPy names each theme + verifies evidence]
+    N --> T{Any theme with fewer than 8 reviews?}
+    T -- yes --> S[search_theme: fetch more reviews] --> V[DSPy verifies matches] --> T
+    T -- no / 3 rounds done --> W[DSPy writes report citing review IDs]
+    W --> K{Check: counts + cited IDs valid?}
+    K -- no --> W
+    K -- yes --> R[Report, theme chart, example reviews, agent steps]
+```
+
+### Tech stack
+
+| Tool | Role in this project |
+|---|---|
+| **DSPy** | The agent's "brain": parses the question, names themes, plans follow-up searches, verifies evidence, writes the report (uses OpenAI `gpt-4o-mini`) |
+| **Hugging Face** | Pretrained models: sentiment (`distilbert-base-uncased-finetuned-sst-2-english`) and embeddings (`sentence-transformers/all-MiniLM-L6-v2`) |
+| **PyTorch** | Runs both models, batch scoring on CPU or GPU |
+| **Qdrant** | Vector database: stores every review's meaning vector; used to cluster and search reviews by meaning |
+| **Gradio** | Web app: question box, theme chart, example reviews, agent-steps log |
+| **Docker** | Runs Qdrant and packages the whole app (`docker-compose.yml`) |
+
+---
+
+## 4. What we did (project log)
+
+1. **Defined the agent** from the assignment: tools (review loader, sentiment model, semantic clustering,
+   theme search), loop (fetch more reviews for thin themes), check (counts + cited examples).
+2. **Set up Docker.** Installed and tested Docker Desktop, fixed `requirements.txt` (it had been saved in
+   UTF-16, which made `pip` fail inside Docker), and excluded large/secret files from the image with `.dockerignore`.
+3. **Downloaded the data.** The UCSD direct link returned "Not Found", so the review files were downloaded
+   from Hugging Face instead. Seven categories were downloaded (18.6 GB); **Appliances** was chosen for the project.
+4. **Chose the category.** Appliances has many reviews per product (about 22 per item), which the agent needs
+   to form reliable themes, and its complaints are concrete (leaks, noise, breaking down).
+5. **Built a working sample** with `prepare_data.py`: the 10 most-reviewed Appliances products, up to 500
+   reviews each, reviews under 5 words removed, and a stable review ID for every review (e.g. `Ra0fb2b9fd3`).
+   Product names were joined from `meta_Appliances.jsonl`.
+6. **Built the agent pipeline** on the required stack: `index_reviews.py` (sentiment + embeddings into Qdrant),
+   `feedback_agent.py` (tools, DSPy planner, loop, check), `app.py` (Gradio), `Dockerfile.agent` + `docker-compose.yml`.
+7. **Tested the logic.** The loop and check were tested with stand-in tools: a 4-review theme triggered a search
+   that found 6 more, a made-up review ID was rejected, and a draft with wrong counts failed the check and was rewritten.
+8. **Installed the full stack locally** (PyTorch 2.15 CPU, DSPy 3.5, Gradio 6.33, Qdrant client 1.20,
+   sentence-transformers, transformers) and started Qdrant in Docker.
+9. **Published the code** to this GitHub repository (data and API keys excluded via `.gitignore`).
+
+> The earlier Streamlit prototype (`agent_app.py`, `Dockerfile`, `requirements.txt`) is kept for reference.
+> It uses OpenAI function calling on an uploaded file and does not use the required stack.
+
+---
+
+## 5. Data
+
+**Source:** [Amazon Reviews 2023](https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023),
+McAuley Lab, UC San Diego. Free download, intended for research use.
+Each review has: `rating`, `title`, `text`, `parent_asin` (product ID), `user_id`, `timestamp`,
+`helpful_vote`, `verified_purchase`.
+
+### Files downloaded (stored locally in `data/`, not in this repo)
+
+| File | Size | Used? |
+|---|---|---|
+| `Appliances.jsonl` (reviews) | 886 MB (0.87 GB) | **Yes, main dataset** (2.1M reviews, 94K products) |
+| `meta_Appliances.jsonl` (product details) | 272 MB (0.27 GB) | **Yes**, product names |
+| `appliances_sample.jsonl` (built by `prepare_data.py`) | 2.6 MB | **Yes, what the agent analyses** |
+| `All_Beauty.jsonl` | 312 MB (0.30 GB) | No (downloaded for testing) |
+| `Health_and_Personal_Care.jsonl` | 217 MB (0.21 GB) | No |
+| `Handmade_Products.jsonl` | 276 MB (0.27 GB) | No |
+| `Baby_Products.jsonl` | 2.8 GB | No |
+| `Arts_Crafts_and_Sewing.jsonl` | 3.7 GB | No |
+| `Beauty_and_Personal_Care.jsonl` | 10.3 GB | No |
+| **Total downloaded** | **about 18.6 GB** | |
+
+### Working sample (`appliances_sample.jsonl`)
+
+- **4,982 reviews** across **10 products**, written between Aug 2006 and Aug 2023
+- Average rating **3.08**; 96% verified purchases
+- **2,082 reviews (42%) are 1-2 stars.** The sample deliberately keeps low-star reviews first, since complaints are what the agent analyses
+- Rating distribution: 1★ 1,590 | 2★ 492 | 3★ 728 | 4★ 257 | 5★ 1,915
+
+| Product | Reviews | Avg rating | 1-2★ reviews |
+|---|---|---|---|
+| Cuisinart SS-10P1 Premium 72-oz Single-Serve Coffeemaker | 500 | 2.92 | 226 |
+| iPartPlusMore Reusable Coffee Filters (Keurig 1.0/2.0) | 500 | 2.92 | 238 |
+| everydrop by Whirlpool Refrigerator Filter 1 (EDR1RXD1) | 500 | 2.86 | 242 |
+| SAMSUNG Genuine Refrigerator Water Filter | 500 | 2.84 | 243 |
+| Kitchen Basics 101 Range Drip Pans (WB31M20/WB31M19) | 499 | 3.01 | 223 |
+| Keurig My K-Cup Reusable Coffee Filter (old model) | 497 | 3.04 | 203 |
+| K&J 12-Pack Keurig Filter Replacement | 497 | 3.21 | 195 |
+| K&J 12-Pack Cuisinart Charcoal Water Filters | 497 | 3.98 | 95 |
+| GE MWF Refrigerator Water Filter | 496 | 2.94 | 223 |
+| Linda's Essentials Silicone Stove Gap Covers | 496 | 3.13 | 194 |
+
+### How to access and view the data
+
+The full data files are too large for GitHub (18.6 GB), so they are **not in this repo**. There are three ways to see the data:
+
+**Option 1: Preview without downloading anything.**
+[`sample_data/appliances_preview.csv`](sample_data/appliances_preview.csv) (83 KB) holds 100 real reviews:
+the 10 most helpful-voted reviews for each of the 10 products. Click it on GitHub to see it as a table,
+or open it in Excel.
+
+**Option 2: Download the data and use the viewer script.**
+Download the Appliances files into `data\` (commands in [Section 7](#7-how-to-run)), build the sample
+with `python prepare_data.py --top-products 10 --max-per-product 500`, then:
+
+```powershell
+python view_data.py                        # summary: products, ratings, first reviews
+python view_data.py --product B09YC8YCV6   # reviews for one product (Cuisinart SS-10P1)
+python view_data.py --csv                  # save the sample as data\appliances_sample.csv for Excel
+```
+Without the downloaded data, `view_data.py` falls back to the preview file.
+
+**Option 3: Look at the raw files directly.**
+- In VS Code, open `data\appliances_sample.jsonl` (2.6 MB). Each line is one review in JSON.
+  Don't open the full `Appliances.jsonl` (886 MB) in an editor, because it is too big.
+- To peek at the first lines of a large file in PowerShell:
+  ```powershell
+  Get-Content data\Appliances.jsonl -TotalCount 3
+  ```
+- In Python:
+  ```python
+  import pandas as pd
+  df = pd.read_json("data/appliances_sample.jsonl", lines=True)
+  df.head()
+  ```
+- After running `index_reviews.py`, open the Qdrant dashboard at http://localhost:6333/dashboard
+  and choose the `reviews` collection to browse every review with its sentiment label.
+
+---
+
+## 6. Example results
+
+### 6a. Exploratory analysis of the data (Cuisinart SS-10P1 coffee maker)
+
+Before running the agent, a simple word-frequency pass over the **226 one- and two-star reviews**
+of the Cuisinart SS-10P1 shows the kinds of complaints the agent is expected to find as themes:
+
+| Signal in negative reviews | Reviews mentioning it |
+|---|---|
+| Returning the product ("return") | 44 |
+| Customer service ("customer service", most frequent two-word phrase after "coffee maker") | 31 |
+| Cleaning / descaling ("clean", "descal") | 36 / 15 |
+| Leaking ("leak") | 19 |
+| Pump problems ("pump") | 18 |
+| Water reservoir / tank | 15 / 13 |
+| Stopped working | 10 |
+| Error codes | 9 |
+| Comparisons with the older SS-700 model | 14 |
+
+The most helpful-voted negative reviews point to the same issues, for example:
+- `R13e26bbbce` (1★, 32 helpful votes): a long-time SS-700 owner says the replacement feels cheaply made and is louder.
+- `Rffef67362d` (1★, 24 helpful votes): two units failed, one spilling water and grounds inside the machine, the other with an electrical fault.
+- `R9a661e1f80` (1★, 9 helpful votes): coffee made with the included reusable filter comes out weak and watery.
+
+*These counts come from simple keyword matching, not from the agent.*
+
+### 6b. Agent output
+
+Example question: **"Why do customers dislike this Cuisinart coffee maker?"**
+
+> **To fill in after the first full run:** paste the report, theme chart and agent steps from the Gradio app here
+> (Report, Themes and Agent steps tabs). Each theme will appear as
+> `### <theme name> (<N> reviews)` followed by cited review IDs like `[Ra0fb2b9fd3]`.
+
+---
+
+## 7. How to run
+
+Full step-by-step instructions are in [`RUN_STEPS.md`](RUN_STEPS.md). Short version (Windows PowerShell):
+
+```powershell
+# 1. Start Qdrant (Docker Desktop must be running)
+docker compose up -d qdrant
+
+# 2. Install packages
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements-agent.txt
+
+# 3. Download data into data\ (reviews + product names)
+Invoke-WebRequest -Uri "https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023/resolve/main/raw/review_categories/Appliances.jsonl" -OutFile "data\Appliances.jsonl"
+Invoke-WebRequest -Uri "https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023/resolve/main/raw/meta_categories/meta_Appliances.jsonl" -OutFile "data\meta_Appliances.jsonl"
+
+# 4. Build the sample, then score + index it
+python prepare_data.py --top-products 10 --max-per-product 500
+python index_reviews.py
+
+# 5. Launch the app -> http://localhost:7860
+python app.py
+```
+
+Or run everything in Docker: `docker compose up --build`
+
+Create a `.env` file with your OpenAI key (never commit it):
+```
+OPENAI_API_KEY=your-key-here
+OPENAI_MODEL=gpt-4o-mini
+```
+
+---
+
+## 8. Project structure
+
+```
+Product_feedback_analyst/
+├── prepare_data.py          # review loader: builds the working sample with review IDs
+├── index_reviews.py         # sentiment model + embeddings -> Qdrant
+├── feedback_agent.py        # tools, DSPy planner, dig-deeper loop, citation check
+├── app.py                   # Gradio interface
+├── view_data.py             # quick look at the data / export to CSV
+├── sample_data/
+│   └── appliances_preview.csv   # 100-review preview (in git)
+├── requirements-agent.txt   # packages for the agent
+├── Dockerfile.agent         # container for the agent app
+├── docker-compose.yml       # runs Qdrant + the app together
+├── RUN_STEPS.md             # detailed run instructions
+├── agent_app.py, Dockerfile, requirements.txt   # earlier Streamlit prototype
+└── data/                    # downloaded data (not in git)
+```
+
+---
+
+## 9. Limitations and next steps
+
+- The sentiment model is binary (positive/negative); low-confidence predictions are labelled "mixed".
+  Reviews rated 1-2 stars are also treated as complaints even when the model disagrees.
+- Sentiment is scored in batch when reviews are indexed, not live during each question.
+- The current sample covers 10 products; more can be added with `prepare_data.py --top-products 30`.
+- The assignment's example asks about a blender. Blenders are in the Home_and_Kitchen category
+  (67M reviews), so this project demonstrates the same analysis on Appliances products instead.
+
+## 10. Dataset citation
+
+Hou, Y., Li, J., He, Z., Yan, A., Chen, X., & McAuley, J. (2024). *Bridging Language and Items for
+Retrieval and Recommendation.* arXiv:2403.03952.
