@@ -4,7 +4,7 @@ An AI agent that answers product-team questions such as **"Why do customers disl
 It pulls a product's reviews, scores sentiment with a model, groups complaints into themes, digs
 deeper into themes with thin evidence, and writes a report that cites review IDs.
 
-**Course:** BUAN 6V99 mini-project, by Janeth Kiongozi
+**Course:** BUAN 6341 Applied Machine Learning, by Janeth Kiongozi
 **Category:** E-commerce
 **Data:** Amazon Reviews 2023 (McAuley Lab, UC San Diego), Appliances category
 
