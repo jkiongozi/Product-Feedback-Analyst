@@ -76,10 +76,10 @@ flowchart TD
    theme search), loop (fetch more reviews for thin themes), check (counts + cited examples).
 2. **Set up Docker.** Installed and tested Docker Desktop, fixed `requirements.txt` (it had been saved in
    UTF-16, which made `pip` fail inside Docker), and excluded large/secret files from the image with `.dockerignore`.
-3. **Downloaded the data.** The UCSD direct link returned "Not Found", so the review files were downloaded
-   from Hugging Face instead. Seven categories were downloaded (18.6 GB); **Appliances** was chosen for the project.
-4. **Chose the category.** Appliances has many reviews per product (about 22 per item), which the agent needs
-   to form reliable themes, and its complaints are concrete (leaks, noise, breaking down).
+3. **Downloaded the data.** The UCSD direct link returned "Not Found", so the files were downloaded from
+   Hugging Face instead. Seven review categories were downloaded while exploring the dataset (18.6 GB in total).
+4. **Chose Appliances and removed the rest.** Appliances was the best fit for the agent (see [Section 5](#5-data)),
+   so the six unused categories (about 17.5 GB) were deleted. Only the Appliances files remain (about 1.1 GB).
 5. **Built a working sample** with `prepare_data.py`: the 10 most-reviewed Appliances products, up to 500
    reviews each, reviews under 5 words removed, and a stable review ID for every review (e.g. `Ra0fb2b9fd3`).
    Product names were joined from `meta_Appliances.jsonl`.
@@ -103,20 +103,57 @@ McAuley Lab, UC San Diego. Free download, intended for research use.
 Each review has: `rating`, `title`, `text`, `parent_asin` (product ID), `user_id`, `timestamp`,
 `helpful_vote`, `verified_purchase`.
 
-### Files downloaded (stored locally in `data/`, not in this repo)
+### Data used (stored locally in `data/`, not in this repo)
 
-| File | Size | Used? |
-|---|---|---|
-| `Appliances.jsonl` (reviews) | 886 MB (0.87 GB) | **Yes, main dataset** (2.1M reviews, 94K products) |
-| `meta_Appliances.jsonl` (product details) | 272 MB (0.27 GB) | **Yes**, product names |
-| `appliances_sample.jsonl` (built by `prepare_data.py`) | 2.6 MB | **Yes, what the agent analyses** |
-| `All_Beauty.jsonl` | 312 MB (0.30 GB) | No (downloaded for testing) |
-| `Health_and_Personal_Care.jsonl` | 217 MB (0.21 GB) | No |
-| `Handmade_Products.jsonl` | 276 MB (0.27 GB) | No |
-| `Baby_Products.jsonl` | 2.8 GB | No |
-| `Arts_Crafts_and_Sewing.jsonl` | 3.7 GB | No |
-| `Beauty_and_Personal_Care.jsonl` | 10.3 GB | No |
-| **Total downloaded** | **about 18.6 GB** | |
+| File | Size | Contents | Role in the agent |
+|---|---|---|---|
+| `Appliances.jsonl` | 886 MB | **about 2.1 million reviews** of **about 94,000 products** | Raw review data; `prepare_data.py` reads it |
+| `meta_Appliances.jsonl` | 272 MB | Product details (titles, categories) for those 94,000 products | Gives each product its real name, so a question like "this coffee maker" finds the right product |
+| `appliances_sample.jsonl` | 2.6 MB | **4,982 reviews** of the **10 most-reviewed products** | What the agent actually analyses (scored, embedded and stored in Qdrant) |
+| **Total** | **about 1.1 GB** | | |
+
+### Datasets removed, and why
+
+Seven categories were originally downloaded while exploring the dataset. Six were removed because they
+weren't used, freeing about 17.5 GB. They can be downloaded again from Hugging Face at any time.
+
+| Removed category | Size | Reviews / products | Main reason not used |
+|---|---|---|---|
+| Beauty_and_Personal_Care | 10.3 GB | 23.9M / 1.0M | Far too large to score and embed on a laptop |
+| Arts_Crafts_and_Sewing | 3.7 GB | 9.0M / 801K | Large, and only about 11 reviews per product |
+| Baby_Products | 2.8 GB | 6.0M / 218K | Large; a different product domain from the assignment's example |
+| All_Beauty | 312 MB | 702K / 113K | Only about 6 reviews per product; used only to test the download |
+| Handmade_Products | 276 MB | 664K / 165K | Only about 4 reviews per product |
+| Health_and_Personal_Care | 217 MB | 494K / 60K | Only about 8 reviews per product |
+
+*Review and product counts are the dataset's published figures.*
+
+### Why Appliances
+
+1. **Enough reviews per product.** Appliances averages **about 22 reviews per product**
+   (2.1M reviews ÷ 94K products), compared with 4–8 for the small categories. The agent groups *one product's*
+   complaints into themes, so it needs many reviews per product. Each of the 10 products in the sample has
+   about 500 reviews, and 95–243 of those are 1–2 stars.
+2. **Concrete, fixable complaints.** Appliance reviews describe specific problems (leaks, pump failures,
+   error codes, poor fit, weak filtration). These form clear themes a product team can act on.
+3. **Closest to the assignment's example.** The prompt asks "Why do customers dislike this blender?"
+   Small kitchen appliances such as the Cuisinart coffee maker are the nearest match among the downloaded categories.
+4. **Manageable size.** At 886 MB, it can be processed on a laptop CPU, and the 4,982-review sample is scored,
+   embedded and indexed in minutes rather than days.
+5. **One domain keeps themes meaningful.** Questions are about a single product, so mixing unrelated
+   categories (baby products, beauty, crafts) adds processing time without improving any answer.
+
+### How the data supports the agent requirements
+
+| Agent requirement | What the data provides |
+|---|---|
+| **Review loader** | `prepare_data.py` loads `Appliances.jsonl` and gives every review a stable ID (e.g. `Ra0fb2b9fd3`); `load_reviews()` pulls a product's reviews from Qdrant |
+| **Sentiment model** | Review `text` + `title` are scored by the Hugging Face model; the star `rating` is a second signal (1–2 stars always count as complaints) |
+| **Semantic clustering** | 2,082 negative (1–2★) reviews in the sample give each product enough complaints (95–243) to cluster into several themes |
+| **Theme search** | Each product's full set of about 500 reviews is searchable by meaning, so the loop has more reviews to find when a theme is thin |
+| **Loop** (fetch more for thin themes) | Because each product has hundreds of reviews, a theme that starts with 3–4 examples can realistically be built up to 8+ |
+| **Check** (counts + cited examples) | Stable `review_id`s let every theme cite real reviews; `helpful_vote` picks the most credible examples to cite |
+| **Product lookup** | `meta_Appliances.jsonl` supplies product names so the planner can match "this coffee maker" to a product |
 
 ### Working sample (`appliances_sample.jsonl`)
 
@@ -140,7 +177,7 @@ Each review has: `rating`, `title`, `text`, `parent_asin` (product ID), `user_id
 
 ### How to access and view the data
 
-The full data files are too large for GitHub (18.6 GB), so they are **not in this repo**. There are three ways to see the data:
+The data files are too large for GitHub (about 1.1 GB), so they are **not in this repo**. There are three ways to see the data:
 
 **Option 1: Preview without downloading anything.**
 [`sample_data/appliances_preview.csv`](sample_data/appliances_preview.csv) (83 KB) holds 100 real reviews:
