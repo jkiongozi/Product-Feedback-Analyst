@@ -91,6 +91,8 @@ flowchart TD
    sentence-transformers, transformers) and started Qdrant in Docker.
 9. **Published the code** to this GitHub repository (data and API keys excluded via `.gitignore`).
 
+Problems found along the way (and how they were fixed) are recorded in [`INCIDENT_REPORT.md`](INCIDENT_REPORT.md).
+
 > The earlier Streamlit prototype (`agent_app.py`, `Dockerfile`, `requirements.txt`) is kept for reference.
 > It uses OpenAI function calling on an uploaded file and does not use the required stack.
 
@@ -344,6 +346,7 @@ Product_feedback_analyst/
 ├── Dockerfile.agent         # container for the agent app
 ├── docker-compose.yml       # runs Qdrant + the app together
 ├── RUN_STEPS.md             # detailed run instructions
+├── INCIDENT_REPORT.md       # problems found during the project and how they were fixed
 ├── agent_app.py, Dockerfile, requirements.txt   # earlier Streamlit prototype
 └── data/                    # downloaded data (not in git)
 ```
