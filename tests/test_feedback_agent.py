@@ -320,3 +320,42 @@ def test_identical_embeddings_do_not_crash_and_report_insufficient_evidence():
     res = make_agent(tools).run("Why do customers dislike it?")
     assert res["themes"] == []
     assert "Insufficient evidence" in res["report"]
+
+
+# ------------------------------------------------------------------ 4. duplicate theme names
+
+class OrthogonalEmbedder(FakeEmbedder):
+    """Gives every distinct text its own unrelated vector, so only the word-order rule can merge names."""
+    def encode(self, texts, normalize_embeddings=True):
+        out = []
+        for t in texts:
+            v = np.random.default_rng(abs(hash(t)) % (2**32)).normal(size=16)
+            out.append(v / np.linalg.norm(v))
+        return np.array(out)
+
+
+def test_same_words_in_a_different_order_are_merged():
+    agent = make_agent(FakeTools([], OrthogonalEmbedder(["x"])))
+    a = theme("Easy to Install and Clean", [rid(1), rid(2), rid(3)])
+    b = theme("Easy to Clean and Install", [rid(3), rid(4)])           # rid(3) in both: counted once
+    c = theme("Strong suction cups", [rid(9), rid(10), rid(11)])
+    for t in (a, b, c):
+        t.kind = "strength"
+    merged = agent._merge_duplicates([a, b, c], lambda msg: None)
+    assert [t.name for t in merged] == ["Easy to Install and Clean", "Strong suction cups"]
+    assert merged[0].count == 4
+
+
+def test_strength_and_weakness_with_same_words_are_not_merged():
+    agent = make_agent(FakeTools([], OrthogonalEmbedder(["x"])))
+    a, b = theme("Easy to clean", [rid(1)]), theme("Clean easy to", [rid(2)])
+    a.kind, b.kind = "strength", "weakness"
+    assert len(agent._merge_duplicates([a, b], lambda msg: None)) == 2
+
+
+def test_namer_is_told_which_names_are_taken():
+    rows = [review(i, "leak") for i in range(30)] + [review(100 + i, "noise") for i in range(30)]
+    agent = make_agent(FakeTools(rows, FakeEmbedder(["leak", "noise"])))
+    agent.run("Why do customers dislike it?", min_evidence=3)
+    others = [call["other_themes"] for call in agent.name_theme.calls]
+    assert others[0] == "none" and others[1] in ("leak problems", "noise problems")
