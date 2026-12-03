@@ -50,13 +50,60 @@ def iter_jsonl(path):
                     continue
 
 
+def sample_reviews(rows, max_n, mode, rng):
+    """Pick up to max_n reviews for one product.
+
+    proportional: each star rating keeps roughly its real share;
+    balanced:     equal numbers per star rating;
+    negative:     up to 60% from 1-3 star reviews first (the original behaviour).
+    If a rating group runs short (or rounding leaves gaps), the unused slots are filled at random
+    from the remaining reviews, so the sample is always min(max_n, available) reviews.
+    """
+    rows = [r for r in rows if r["rating"] in (1, 2, 3, 4, 5)]
+    if len(rows) <= max_n:
+        return list(rows)
+
+    by_star = {star: [r for r in rows if r["rating"] == star] for star in range(1, 6)}
+    if mode == "negative":
+        low = [r for r in rows if r["rating"] <= 3]
+        high = [r for r in rows if r["rating"] > 3]
+        rng.shuffle(low)
+        rng.shuffle(high)
+        keep = low[: int(max_n * 0.6)]
+        keep += high[: max_n - len(keep)]
+    else:
+        present = [s for s in range(1, 6) if by_star[s]]
+        keep = []
+        for star in present:
+            group = by_star[star]
+            if mode == "balanced":
+                n = max_n // len(present)
+            else:  # proportional
+                n = max(1, round(len(group) / len(rows) * max_n))
+            keep += rng.sample(group, min(n, len(group)))
+
+    # Fill unused slots from the reviews not yet picked; trim if rounding overshot.
+    chosen = {id(r) for r in keep}
+    leftover = [r for r in rows if id(r) not in chosen]
+    if len(keep) < max_n and leftover:
+        keep += rng.sample(leftover, min(max_n - len(keep), len(leftover)))
+    if len(keep) > max_n:
+        rng.shuffle(keep)
+        keep = keep[:max_n]
+    rng.shuffle(keep)
+    return keep
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--category", default="Appliances")
-    parser.add_argument("--top-products", type=int, default=30)
-    parser.add_argument("--max-per-product", type=int, default=1000)
+    parser.add_argument("--top-products", type=int, default=10)
+    parser.add_argument("--max-per-product", type=int, default=500)
     parser.add_argument("--min-words", type=int, default=5)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--sampling", choices=["proportional", "balanced", "negative"], default="proportional",
+                        help="proportional: keep each product's real star mix (default); "
+                             "balanced: equal numbers per star; negative: old behaviour, 60%% low-star first")
     args = parser.parse_args()
 
     reviews_path = find_file(args.category)
@@ -98,18 +145,15 @@ def main():
             "timestamp": int(r.get("timestamp") or 0),
         })
 
-    # Cap per product. Keep the full spread of star ratings by sampling randomly,
-    # but always keep low-star reviews first since complaints are what we analyze.
+    # Cap per product, sampling across all five star ratings.
     rng = random.Random(args.seed)
-    for asin, rows in by_product.items():
-        if len(rows) > args.max_per_product:
-            low = [x for x in rows if x["rating"] <= 3]
-            high = [x for x in rows if x["rating"] > 3]
-            rng.shuffle(low)
-            rng.shuffle(high)
-            keep_low = low[: int(args.max_per_product * 0.6)]
-            keep = keep_low + high[: args.max_per_product - len(keep_low)]
-            by_product[asin] = keep
+    for asin in list(by_product):
+        by_product[asin] = sample_reviews(by_product[asin], args.max_per_product, args.sampling, rng)
+
+    print(f"Sampling: {args.sampling}")
+    for asin in top:
+        mix = " | ".join(f"{s}★ {sum(r['rating'] == s for r in by_product[asin])}" for s in range(1, 6))
+        print(f"  {asin}: {len(by_product[asin])} reviews  ({mix})")
 
     # Product titles from the metadata file (optional but strongly recommended)
     titles = {}

@@ -35,8 +35,8 @@ This agent turns a plain-English question into an evidence-backed answer:
 | **Tool: sentiment model** | Hugging Face model `distilbert-base-uncased-finetuned-sst-2-english`, run with PyTorch in batches (CPU or GPU), labels every review negative / mixed / positive | `index_reviews.py`, `sentiment_summary()` |
 | **Tool: semantic clustering** | Groups negative reviews by *meaning* using their embedding vectors stored in Qdrant + KMeans; the number of themes is chosen automatically (silhouette score) | `cluster_complaints()` |
 | **Tool: theme search** | Meaning-based search in Qdrant for more reviews about a single theme | `search_theme()` |
-| **Loop** | If a theme has fewer than 8 reviews (adjustable), the agent writes new search phrases, retrieves more reviews, has the LLM verify which ones truly match, and repeats up to 3 rounds | `FeedbackAnalyst.run()` |
-| **Check** | Every theme heading must show its review count, every theme must cite at least 3 of its own review IDs, and no invented IDs are allowed. A failing draft is rewritten; if it fails twice, a template report is used | `check_report()` |
+| **Loop** | Every cluster member is verified by the LLM (in batches) before it counts. If a theme has fewer than 8 unique verified reviews (adjustable), the agent writes new search phrases, retrieves more reviews from Qdrant, verifies them, and repeats up to 3 rounds | `FeedbackAnalyst.run()` |
+| **Check** | Each published theme needs its own heading with its exact name and unique verified review count, and at least 3 distinct bracketed citations from its own verified reviews. Unknown IDs and IDs from another theme are rejected. Themes with fewer than 3 verified reviews after the loop are left out and named under "Insufficient evidence". A failing draft is rewritten once; the fallback template report is checked by the same rules | `check_report()` |
 
 ---
 
@@ -61,7 +61,7 @@ flowchart TD
 
 | Tool | Role in this project |
 |---|---|
-| **DSPy** | The agent's "brain": parses the question, names themes, plans follow-up searches, verifies evidence, writes the report (uses OpenAI `gpt-4o-mini`) |
+| **DSPy** | The agent's "brain": parses the question, names themes, plans follow-up searches, verifies evidence, writes the report. The demo runs used OpenAI `gpt-4o-mini` (`openai/gpt-4o-mini`); a free Groq or local Ollama model can be set in `.env` |
 | **Hugging Face** | Pretrained models: sentiment (`distilbert-base-uncased-finetuned-sst-2-english`) and embeddings (`sentence-transformers/all-MiniLM-L6-v2`) |
 | **PyTorch** | Runs both models, batch scoring on CPU or GPU |
 | **Qdrant** | Vector database: stores every review's meaning vector; used to cluster and search reviews by meaning |
@@ -91,6 +91,14 @@ flowchart TD
    sentence-transformers, transformers) and started Qdrant in Docker.
 9. **Published the code** to this GitHub repository (data and API keys excluded via `.gitignore`).
 
+10. **Analysed all star ratings.** Sampling now keeps each product's real rating mix, and "overall" questions use
+    every rating; reports show the star distribution as sample statistics.
+11. **Fixed evidence counting and the check** (Dec 3): every cluster member is verified before it counts, IDs are
+    de-duplicated, each theme needs 3 distinct verified citations under its own heading, thin themes are left out
+    with an explanation, and identical embeddings no longer crash clustering. 21 regression tests cover these
+    (`python -m pytest tests -q`, no API key needed).
+12. **Rebuilt the sample and index** (4,992 reviews) and ran live demos in Gradio with `openai/gpt-4o-mini` (Section 6b).
+
 Problems found along the way (and how they were fixed) are recorded in [`INCIDENT_REPORT.md`](INCIDENT_REPORT.md).
 
 > The earlier Streamlit prototype (`agent_app.py`, `Dockerfile`, `requirements.txt`) is kept for reference.
@@ -111,7 +119,7 @@ Each review has: `rating`, `title`, `text`, `parent_asin` (product ID), `user_id
 |---|---|---|---|
 | `Appliances.jsonl` | 886 MB | **2,128,605 reviews** of **94,327 products** | Raw review data; `prepare_data.py` reads it |
 | `meta_Appliances.jsonl` | 272 MB | Product details (titles, categories) for those 94,327 products | Gives each product its real name, so a question like "this coffee maker" finds the right product |
-| `appliances_sample.jsonl` | 2.6 MB | **4,982 reviews** of the **10 most-reviewed products** | What the agent actually analyses (scored, embedded and stored in Qdrant) |
+| `appliances_sample.jsonl` | 2.4 MB | **4,992 reviews** of the **10 most-reviewed products** | What the agent actually analyses (scored, embedded and stored in Qdrant) |
 | **Total** | **about 1.1 GB** | | |
 
 ### What each file contains
@@ -139,7 +147,7 @@ One line per product, with no reviews in it. Fields include `title` (product nam
 `details` (brand, model, capacity, wattage...), `images`, `videos` and `bought_together`.
 The agent uses it only for product names, joined to reviews through `parent_asin`.
 
-**3. `appliances_sample.jsonl`: the working sample (4,982 reviews)**
+**3. `appliances_sample.jsonl`: the working sample (4,992 reviews)**
 Built by `prepare_data.py` from the two files above: the 10 most-reviewed products, up to 500 reviews each,
 reviews under 5 words removed. Each row keeps `rating`, `title`, `text`, `parent_asin`, `helpful_vote`,
 `verified_purchase` and `timestamp`, and adds:
@@ -155,7 +163,7 @@ meaning vector used for clustering and search.
 | | Reviews |
 |---|---|
 | Full Appliances dataset (`Appliances.jsonl`) | **2,128,605** |
-| Analysed by the agent (`appliances_sample.jsonl`) | **4,982** (a subset of the 2,128,605, not extra reviews) |
+| Analysed by the agent (`appliances_sample.jsonl`) | **4,992** (a subset of the 2,128,605, not extra reviews) |
 | Product file (`meta_Appliances.jsonl`) | 0 (94,327 products, no reviews) |
 
 The full-file count was measured by counting every line of `Appliances.jsonl` (one line = one review).
@@ -181,12 +189,12 @@ weren't used, freeing about 17.5 GB. They can be downloaded again from Hugging F
 1. **Enough reviews per product.** Appliances averages **about 22.6 reviews per product**
    (2,128,605 reviews ÷ 94,327 products), compared with 4–8 for the small categories. The agent groups *one product's*
    complaints into themes, so it needs many reviews per product. Each of the 10 products in the sample has
-   about 500 reviews, and 95–243 of those are 1–2 stars.
+   497–500 reviews, of which 9–148 are 1–2 stars (the sample keeps each product's real rating mix).
 2. **Concrete, fixable complaints.** Appliance reviews describe specific problems (leaks, pump failures,
    error codes, poor fit, weak filtration). These form clear themes a product team can act on.
 3. **Closest to the assignment's example.** The prompt asks "Why do customers dislike this blender?"
    Small kitchen appliances such as the Cuisinart coffee maker are the nearest match among the downloaded categories.
-4. **Manageable size.** At 886 MB, it can be processed on a laptop CPU, and the 4,982-review sample is scored,
+4. **Manageable size.** At 886 MB, it can be processed on a laptop CPU, and the 4,992-review sample is scored,
    embedded and indexed in minutes rather than days.
 5. **One domain keeps themes meaningful.** Questions are about a single product, so mixing unrelated
    categories (baby products, beauty, crafts) adds processing time without improving any answer.
@@ -197,7 +205,7 @@ weren't used, freeing about 17.5 GB. They can be downloaded again from Hugging F
 |---|---|
 | **Review loader** | `prepare_data.py` loads `Appliances.jsonl` and gives every review a stable ID (e.g. `Ra0fb2b9fd3`); `load_reviews()` pulls a product's reviews from Qdrant |
 | **Sentiment model** | Review `text` + `title` are scored by the Hugging Face model; the star `rating` is a second signal (1–2 stars always count as complaints) |
-| **Semantic clustering** | 2,082 negative (1–2★) reviews in the sample give each product enough complaints (95–243) to cluster into several themes |
+| **Semantic clustering** | 820 one- and two-star reviews in the sample (9–148 per product), plus reviews the sentiment model marks negative, give the complaint-heavy products enough material to cluster into themes |
 | **Theme search** | Each product's full set of about 500 reviews is searchable by meaning, so the loop has more reviews to find when a theme is thin |
 | **Loop** (fetch more for thin themes) | Because each product has hundreds of reviews, a theme that starts with 3–4 examples can realistically be built up to 8+ |
 | **Check** (counts + cited examples) | Stable `review_id`s let every theme cite real reviews; `helpful_vote` picks the most credible examples to cite |
@@ -205,30 +213,34 @@ weren't used, freeing about 17.5 GB. They can be downloaded again from Hugging F
 
 ### Working sample (`appliances_sample.jsonl`)
 
-- **4,982 reviews** across **10 products**, written between Aug 2006 and Aug 2023
-- Average rating **3.08**; 96% verified purchases
-- **2,082 reviews (42%) are 1-2 stars.** The sample deliberately keeps low-star reviews first, since complaints are what the agent analyses
-- Rating distribution: 1★ 1,590 | 2★ 492 | 3★ 728 | 4★ 257 | 5★ 1,915
+Built with the demo settings, `python prepare_data.py` (10 products, up to 500 reviews each, proportional sampling).
 
-| Product | Reviews | Avg rating | 1-2★ reviews |
+- **4,992 reviews** across **10 products**, written between Nov 2006 and Aug 2023
+- Average rating **4.18**; 97% verified purchases
+- Rating distribution: 1★ 607 | 2★ 213 | 3★ 270 | 4★ 486 | 5★ 3,416
+- **820 reviews (16.4%) are 1–2 stars.** Sampling keeps each product's real mix of ratings, so this reflects
+  real customer opinion rather than a complaint-heavy selection
+- Products have 497–500 reviews rather than exactly 500 because duplicate review IDs are removed after sampling
+
+| Product | Reviews | Avg rating | 1–2★ reviews |
 |---|---|---|---|
-| Cuisinart SS-10P1 Premium 72-oz Single-Serve Coffeemaker | 500 | 2.92 | 226 |
-| iPartPlusMore Reusable Coffee Filters (Keurig 1.0/2.0) | 500 | 2.92 | 238 |
-| everydrop by Whirlpool Refrigerator Filter 1 (EDR1RXD1) | 500 | 2.86 | 242 |
-| SAMSUNG Genuine Refrigerator Water Filter | 500 | 2.84 | 243 |
-| Kitchen Basics 101 Range Drip Pans (WB31M20/WB31M19) | 499 | 3.01 | 223 |
-| Keurig My K-Cup Reusable Coffee Filter (old model) | 497 | 3.04 | 203 |
-| K&J 12-Pack Keurig Filter Replacement | 497 | 3.21 | 195 |
-| K&J 12-Pack Cuisinart Charcoal Water Filters | 497 | 3.98 | 95 |
-| GE MWF Refrigerator Water Filter | 496 | 2.94 | 223 |
-| Linda's Essentials Silicone Stove Gap Covers | 496 | 3.13 | 194 |
+| Cuisinart SS-10P1 Premium 72-oz Single-Serve Coffeemaker | 499 | 3.63 | 148 |
+| Keurig My K-Cup Reusable Coffee Filter (old model) | 500 | 3.69 | 129 |
+| everydrop by Whirlpool Refrigerator Filter 1 (EDR1RXD1) | 500 | 3.87 | 122 |
+| Kitchen Basics 101 Range Drip Pans (WB31M20/WB31M19) | 500 | 3.96 | 108 |
+| iPartPlusMore Reusable Coffee Filters (Keurig 1.0/2.0) | 499 | 4.09 | 93 |
+| SAMSUNG Genuine Refrigerator Water Filter | 500 | 4.18 | 82 |
+| GE MWF Refrigerator Water Filter | 500 | 4.22 | 72 |
+| Linda's Essentials Silicone Stove Gap Covers | 497 | 4.48 | 46 |
+| K&J 12-Pack Keurig Filter Replacement | 499 | 4.85 | 11 |
+| K&J 12-Pack Cuisinart Charcoal Water Filters | 498 | 4.85 | 9 |
 
 ### How to access and view the data
 
 The data files are too large for GitHub (about 1.1 GB), so they are **not in this repo**. There are three ways to see the data:
 
 **Option 1: Preview without downloading anything.**
-[`sample_data/appliances_preview.csv`](sample_data/appliances_preview.csv) (83 KB) holds 100 real reviews:
+[`sample_data/appliances_preview.csv`](sample_data/appliances_preview.csv) (77 KB) holds 100 real reviews:
 the 10 most helpful-voted reviews for each of the 10 products. Click it on GitHub to see it as a table,
 or open it in Excel.
 
@@ -244,7 +256,7 @@ python view_data.py --csv                  # save the sample as data\appliances_
 Without the downloaded data, `view_data.py` falls back to the preview file.
 
 **Option 3: Look at the raw files directly.**
-- In VS Code, open `data\appliances_sample.jsonl` (2.6 MB). Each line is one review in JSON.
+- In VS Code, open `data\appliances_sample.jsonl` (2.4 MB). Each line is one review in JSON.
   Don't open the full `Appliances.jsonl` (886 MB) in an editor, because it is too big.
 - To peek at the first lines of a large file in PowerShell:
   ```powershell
@@ -265,77 +277,110 @@ Without the downloaded data, `view_data.py` falls back to the preview file.
 
 ### 6a. Exploratory analysis of the data (Cuisinart SS-10P1 coffee maker)
 
-Before running the agent, a simple word-frequency pass over the **226 one- and two-star reviews**
-of the Cuisinart SS-10P1 shows the kinds of complaints the agent is expected to find as themes:
+A simple keyword count over the Cuisinart SS-10P1's **148 one- and two-star reviews** in the sample (499 reviews in total)
+shows the kinds of complaints the agent should find:
 
-| Signal in negative reviews | Reviews mentioning it |
+| Signal in 1–2★ reviews | Reviews mentioning it |
 |---|---|
-| Returning the product ("return") | 44 |
-| Customer service ("customer service", most frequent two-word phrase after "coffee maker") | 31 |
-| Cleaning / descaling ("clean", "descal") | 36 / 15 |
-| Leaking ("leak") | 19 |
-| Pump problems ("pump") | 18 |
-| Water reservoir / tank | 15 / 13 |
-| Stopped working | 10 |
-| Error codes | 9 |
-| Comparisons with the older SS-700 model | 14 |
-
-The most helpful-voted negative reviews point to the same issues, for example:
-- `R13e26bbbce` (1★, 32 helpful votes): a long-time SS-700 owner says the replacement feels cheaply made and is louder.
-- `Rffef67362d` (1★, 24 helpful votes): two units failed, one spilling water and grounds inside the machine, the other with an electrical fault.
-- `R9a661e1f80` (1★, 9 helpful votes): coffee made with the included reusable filter comes out weak and watery.
+| Returning the product ("return") | 47 |
+| Noise ("loud", "noise") | 30 |
+| Cleaning / descaling ("clean", "descal") | 18 / 9 |
+| Leaking ("leak") | 17 |
+| Stopped working | 13 |
+| Customer service | 12 |
+| Error codes | 11 |
+| Comparisons with the older SS-700 model | 10 |
+| Slow brewing ("slow") | 9 |
 
 *These counts come from simple keyword matching, not from the agent.*
 
-### 6b. Agent output (real run, December 2, 2026)
+### 6b. Agent output (live runs in Gradio, December 3, 2026)
 
-**Question:** "What do customers love about this product?"
-**Product:** Linda's Essentials Silicone Stove Gap Covers (2 Pack), 496 reviews, average rating 3.13
-**Model sentiment:** 278 negative, 19 mixed, 199 positive
+Both runs used the indexed sample (**4,992 reviews, 10 products**) and **`openai/gpt-4o-mini`**, with the default
+minimum of 8 verified reviews per theme.
 
-The agent switched to **praise mode**, grouped the positive reviews by meaning, and found two themes:
+**Run 1: "Why do customers dislike this Cuisinart coffee maker?"**
+Product found automatically: Cuisinart SS-10P1 (499 sample reviews, average 3.63★; model sentiment 221 negative,
+22 mixed, 256 positive; stars 5★ 259 · 4★ 53 · 3★ 39 · 2★ 38 · 1★ 110).
 
-| Theme | Reviews | % of positive reviews | Avg rating | Added by digging | Status |
+| Theme | Verified reviews | Cluster size | % of negative reviews | Avg rating | Added by digging |
 |---|---|---|---|---|---|
-| Perfect Fit and Easy Cleaning | 68 | 41.2% | 4.96 | 0 | ok |
-| Easy Installation and Effective Spill Prevention | 65 | 39.4% | 4.94 | 0 | ok |
+| Brewing Speed and Noise Issues | 29 | 168 | 12.8% | 2.07 | 0 |
+| Frequent Mechanical Failures | 28 | 58 | 12.4% | 1.14 | 0 |
 
-Both themes had more than the 8-review minimum, so the dig-deeper loop correctly did not need to run.
-The Qdrant collection holds all **4,982** reviews as 384-number vectors compared by cosine similarity (status: green).
+- The agent pulled 226 negative reviews (1–2★ or model-negative) and grouped them into 2 clusters. The LLM then checked
+  **every** cluster member: 29 of 168 and 28 of 58 were confirmed, and only those count.
+- Each theme's heading shows its exact count and cites **3 distinct verified reviews**: [R8811254c9a], [R66dfbe58e4],
+  [R509b721152] (noise) and [R8c9b31de9e], [R5a846f9635], [R6bbbf9dfbc] (failures: dead on arrival, an "EEO" error
+  after a year, smoking after 4 months). All six quotes in the report match the cited reviews' text.
+- **Check passed on the first draft**: 2 themes, 6 distinct citations.
+- **Follow-up search was not needed**: both themes already had more than 8 verified reviews ("Loop round 1: no thin themes").
+- Note: all three noise citations are about noise; "slow" appears in only 9 of the 148 low-star reviews, so the
+  "brewing speed" part of that theme name is weakly supported.
+
+**Run 2 (shows the follow-up search): "What are the most common complaints about the K&J charcoal water filters for Cuisinart?"**
+Product: K&J 12-Pack Cuisinart Charcoal Water Filters (498 sample reviews, 4.85★, 56 negative reviews, 2 clusters).
+
+| Theme | Start | Round 1 | Round 2 | Final |
+|---|---|---|---|---|
+| Cost-effective and Compatible Filters | 12 verified (cluster of 36) | not thin | not thin | 12 |
+| Compatibility and Size Issues | 4 verified (cluster of 20) | +3 → 7 | +1 → 8 | 8 |
+
+- Round 1 searched Qdrant with 3 phrases ("filters too small for coffee maker", …), got 30 candidates, verified 3.
+- Round 2 used 3 **new** phrases from the LLM ("replacement filters not fitting properly", …), got 30 candidates,
+  verified 1. Round 3 found no thin theme and stopped.
+- **The first draft failed the check (2 issues) and was rewritten; the second draft passed.**
+- Note: for this highly rated product, the first theme's name sounds like praise, because some reviews flagged
+  negative by the sentiment model are actually positive.
+
+### 6c. Earlier run (December 2, 2026, previous sample)
+
+On the earlier complaint-heavy sample, "What do customers love about this product?" for Linda's Essentials Stove Gap
+Covers found two praise themes (68 and 65 reviews). That run used the code before the evidence-verification fixes.
 
 ---
 
 ## 7. How to run
 
-Full step-by-step instructions are in [`RUN_STEPS.md`](RUN_STEPS.md). Short version (Windows PowerShell):
+The full fresh-checkout guide is [`RUN_STEPS.md`](RUN_STEPS.md). In order (Windows PowerShell):
 
 ```powershell
-# 1. Start Qdrant (Docker Desktop must be running)
-docker compose up -d qdrant
-
-# 2. Install packages
+# 1. Environment and packages
+python -m venv .venv ; .\.venv\Scripts\Activate.ps1
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-agent.txt
 
-# 3. Download data into data\ (reviews + product names)
-Invoke-WebRequest -Uri "https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023/resolve/main/raw/review_categories/Appliances.jsonl" -OutFile "data\Appliances.jsonl"
-Invoke-WebRequest -Uri "https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023/resolve/main/raw/meta_categories/meta_Appliances.jsonl" -OutFile "data\meta_Appliances.jsonl"
+# 2. LLM key: copy the template and fill in ONE option (OpenAI, Groq free tier, or local Ollama)
+Copy-Item .env.example .env ; notepad .env
 
-# 4. Build the sample, then score + index it
-python prepare_data.py --top-products 10 --max-per-product 500
-python index_reviews.py
+# 3. Download both Appliances files into data\
+mkdir data -Force
+$base = "https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023/resolve/main/raw"
+Invoke-WebRequest -Uri "$base/review_categories/Appliances.jsonl" -OutFile "data\Appliances.jsonl"
+Invoke-WebRequest -Uri "$base/meta_categories/meta_Appliances.jsonl" -OutFile "data\meta_Appliances.jsonl"
 
-# 5. Launch the app -> http://localhost:7860
+# 4. Prepare the sample (defaults: 10 products, up to 500 reviews each)
+python prepare_data.py
+
+# 5. Start Qdrant (Docker Desktop running)
+docker compose up -d qdrant
+
+# 6. Index the reviews (must happen before the app starts)
+python index_reviews.py --recreate
+
+# 7. Launch Gradio -> http://localhost:7860
 python app.py
 ```
 
-Or run everything in Docker: `docker compose up --build`
+**Free LLM option:** in `.env`, set `LLM_MODEL=groq/openai/gpt-oss-20b` and `GROQ_API_KEY=gsk_...`
+(free key at console.groq.com). The older `groq/llama-3.3-70b-versatile` example was retired by Groq for
+free/developer accounts on 16 August 2026. A fully local option is `LLM_MODEL=ollama_chat/llama3.1`.
 
-Create a `.env` file with your OpenAI key (never commit it):
-```
-OPENAI_API_KEY=your-key-here
-OPENAI_MODEL=gpt-4o-mini
-```
+**Docker Compose:** the app container does not index reviews itself. After steps 2–4, run
+`docker compose up -d qdrant`, then `docker compose run --rm app python index_reviews.py`, then
+`docker compose up --build app`.
+
+**Tests:** `pip install pytest` then `python -m pytest tests -q` (no API key, Docker or data needed).
 
 ---
 
@@ -353,7 +398,9 @@ Product_feedback_analyst/
 ├── requirements-agent.txt   # packages for the agent
 ├── Dockerfile.agent         # container for the agent app
 ├── docker-compose.yml       # runs Qdrant + the app together
-├── RUN_STEPS.md             # detailed run instructions
+├── RUN_STEPS.md             # fresh-checkout run instructions
+├── .env.example             # template for .env (LLM options)
+├── tests/                   # regression tests (fakes, no API key needed)
 ├── INCIDENT_REPORT.md       # problems found during the project and how they were fixed
 ├── agent_app.py, Dockerfile, requirements.txt   # earlier Streamlit prototype
 └── data/                    # downloaded data (not in git)

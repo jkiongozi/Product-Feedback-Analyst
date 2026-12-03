@@ -2,7 +2,7 @@
 
 **Project:** Product Feedback Analyst agent (BUAN 6341 Applied Machine Learning)
 **Author:** Janeth Kiongozi
-**Period covered:** November 30 – December 2, 2026
+**Period covered:** November 30 – December 3, 2026
 **Status:** All incidents resolved
 
 This report records the problems found while building and deploying the agent: what happened, why,
@@ -24,6 +24,8 @@ how it was fixed, and what was changed to stop it happening again.
 | INC-08 | Dec 1 | Remote test shell blocked, so the new code couldn't be run by the assistant | Medium | Worked around |
 | INC-09 | Dec 2 | Risk of exposing the OpenAI API key in a public GitHub repo | High | Prevented |
 | INC-10 | Dec 2 | Agent not yet run end-to-end with the real models | Medium | Resolved |
+| INC-11 | Dec 3 | Evidence counting and report check could over-count or accept weak citations | High | Resolved |
+| INC-12 | Dec 3 | Qdrant not running during indexing ("connection refused") | Low | Resolved |
 
 Severity: **High** = would break the build, expose secrets, or fail the assignment requirements;
 **Medium** = blocks progress but has a workaround; **Low** = documentation or scope issue.
@@ -140,6 +142,26 @@ Severity: **High** = would break the build, expose secrets, or fail the assignme
 - **Status:** Resolved.
 
 ---
+
+## INC-11: Evidence counting and report check
+
+- **What happened:** A code review found that cluster members beyond the first 25 were counted without verification,
+  duplicate IDs from the LLM could be counted twice, the check accepted a theme name appearing inside another heading,
+  counted unbracketed IDs, and allowed duplicate headings. Identical embeddings could crash clustering, and balanced
+  sampling could under-fill (493 instead of 500 reviews).
+- **Resolution:** Every cluster member is verified in batches; IDs are de-duplicated and restricted to the batch shown;
+  each theme needs its own heading with its exact verified count and 3 distinct verified bracketed citations; unknown
+  and cross-theme citations fail; themes with fewer than 3 verified reviews are left out and explained; clustering
+  returns "insufficient evidence" instead of crashing; sampling fills unused slots. 21 regression tests were added.
+- **Verified live (Dec 3):** Cuisinart run passed the check with 3 distinct citations per theme; K&J run showed the
+  follow-up search (4 → 7 → 8 verified reviews) and a failed first draft being rewritten and passing.
+
+## INC-12: Qdrant not running during indexing
+
+- **What happened:** `index_reviews.py` failed with "No connection could be made because the target machine actively
+  refused it" after Docker Desktop had been closed.
+- **Resolution:** Started Docker Desktop and `docker compose up -d qdrant`. The script now checks Qdrant first and
+  prints a one-line instruction instead of a long traceback.
 
 ## Lessons learned
 

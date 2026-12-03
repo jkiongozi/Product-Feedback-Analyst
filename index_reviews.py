@@ -66,9 +66,16 @@ def main():
         truncation=True, max_length=512,
     )
     embedder = SentenceTransformer(EMBED_MODEL, device="cuda" if device == 0 else "cpu")
-    dim = embedder.get_sentence_embedding_dimension()
+    # newer sentence-transformers renamed this method; support both
+    dim_fn = getattr(embedder, "get_embedding_dimension", None) or embedder.get_sentence_embedding_dimension
+    dim = dim_fn()
 
     client = QdrantClient(url=QDRANT_URL, timeout=60)
+    try:
+        client.get_collections()
+    except Exception:
+        raise SystemExit(f"Cannot reach Qdrant at {QDRANT_URL}. Open Docker Desktop, run "
+                         "'docker compose up -d qdrant', then try again.")
     exists = client.collection_exists(COLLECTION)
     if exists and args.recreate:
         client.delete_collection(COLLECTION)

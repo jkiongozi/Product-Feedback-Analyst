@@ -8,7 +8,7 @@ import pandas as pd
 import plotly.express as px
 import gradio as gr
 
-from feedback_agent import MIN_EVIDENCE, FeedbackAnalyst
+from feedback_agent import LLM_MODEL, MIN_EVIDENCE, FeedbackAnalyst
 
 AUTO = "Auto-detect from my question"
 
@@ -38,18 +38,31 @@ def analyse(question, product_choice, min_evidence):
     result = agent.run(question.strip(), asin=asin, min_evidence=int(min_evidence))
 
     s = result["summary"]
+    stars = s.get("star_counts", {})
+    star_line = " · ".join(f"{k}★ {stars[k]}" for k in "54321" if k in stars)
+    pct = lambda v: "n/a" if v is None else f"{v}%"
+    scope = {"negative": "complaints (1–2★ or negative)", "positive": "praise (4–5★ and positive)",
+             "all": "all star ratings"}[result.get("polarity", "negative")]
     header = (f"**Product:** {result['product']['title']}  \n"
-              f"**Reviews:** {s['total']} | avg rating {s['avg_rating']} | "
-              f"model sentiment: {s['negative']} negative, {s['mixed']} mixed, {s['positive']} positive")
+              f"**Sample statistics** (the indexed review sample for this product, not all Amazon reviews):  \n"
+              f"**Sample reviews:** {s['total']} | sample avg rating {s['avg_rating']} | "
+              f"model sentiment: {s['negative']} negative, {s['mixed']} mixed, {s['positive']} positive  \n"
+              f"**Stars:** {star_line} | satisfied (4–5★) {pct(s.get('satisfied_pct'))}, "
+              f"moderate (3★) {pct(s.get('moderate_pct'))}, dissatisfied (1–2★) {pct(s.get('dissatisfied_pct'))}  \n"
+              f"**Analysed:** {scope}")
 
     c = result["check"]
     if c["passed"]:
-        check_md = (f"✅ **Check passed**: {c['themes_checked']} themes each show a review count "
-                    f"and cited review IDs; {c['cited_ids']} IDs cited, all found in the evidence.")
+        check_md = (f"✅ **Check passed**: {c['themes_checked']} theme(s), each with its own heading, its "
+                    f"verified review count and at least 3 verified citations; {c['cited_ids']} distinct IDs cited.")
         if c.get("used_template"):
             check_md += "  \n(The model's drafts failed the check twice, so the template report was used.)"
     else:
         check_md = "❌ **Check failed:**\n" + "\n".join(f"- {i}" for i in c["issues"])
+
+    if result.get("excluded"):
+        check_md += "  \n**Left out (insufficient evidence):** " + ", ".join(
+            f"{e['theme']} ({e['verified_reviews']} verified)" for e in result["excluded"])
 
     trace_md = "\n".join(f"{n}. {t}" for n, t in enumerate(result["trace"], 1))
     return (header, result["report"], theme_chart(result["themes"]),
@@ -61,6 +74,8 @@ with gr.Blocks(title="Product Feedback Analyst") as demo:
                 "Ask why customers like or dislike a product. The agent pulls reviews, scores sentiment, "
                 "groups complaints into themes, digs deeper into thin themes, and writes a report "
                 "that cites review IDs.")
+    gr.Markdown(f"**Indexed sample:** {sum(p['reviews'] for p in PRODUCTS):,} reviews across {len(PRODUCTS)} products"
+                f" · **LLM:** `{LLM_MODEL}`")
     with gr.Row():
         with gr.Column(scale=3):
             question = gr.Textbox(label="Question", lines=2,
@@ -88,7 +103,8 @@ with gr.Blocks(title="Product Feedback Analyst") as demo:
         gr.Examples(
             examples=[[f"Why do customers dislike the {PRODUCTS[0]['title'][:60]}?"],
                       ["What are the most common complaints about this product?"],
-                      ["What do customers love about this product?"]],
+                      ["What do customers love about this product?"],
+                      ["What are the strengths and weaknesses of this product?"]],
             inputs=[question],
         )
 

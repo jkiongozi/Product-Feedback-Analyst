@@ -1,93 +1,114 @@
-# Product Feedback Analyst: how to run it
+# Product Feedback Analyst: how to run it (fresh checkout)
 
-Run every command from the VS Code terminal inside `C:\Users\Janeth\Product_feedback_analyst`
-with your `.venv` active. Docker Desktop must be open ("Engine running").
+Run every command in a terminal (VS Code PowerShell on Windows) from the project folder.
+Do the steps **in this order**: the app needs the reviews to be indexed in Qdrant before it can start.
 
-## Files
-
-| File | What it does | Required tool it uses |
+| Step | What | Command |
 |---|---|---|
-| `prepare_data.py` | Review loader: cuts `data/Appliances.jsonl` down to the top products and gives every review an ID | Hugging Face dataset (Amazon Reviews 2023) |
-| `index_reviews.py` | Scores sentiment and embeds every review, stores them in Qdrant | Hugging Face models, PyTorch, Qdrant |
-| `feedback_agent.py` | The agent: tools, DSPy planner, dig-deeper loop, citation check | DSPy, Qdrant |
-| `app.py` | Question box, theme chart, example reviews, agent steps | Gradio |
-| `Dockerfile.agent`, `docker-compose.yml` | Run Qdrant and package the app | Docker |
+| 1 | Python environment + packages | see below |
+| 2 | Create `.env` (LLM key) | `Copy-Item .env.example .env` |
+| 3 | Download both Appliances files | 2 × `Invoke-WebRequest` |
+| 4 | Prepare the sample | `python prepare_data.py` |
+| 5 | Start Qdrant | `docker compose up -d qdrant` |
+| 6 | Index the reviews | `python index_reviews.py` |
+| 7 | Launch Gradio | `python app.py` → http://localhost:7860 |
 
-Your old Streamlit app (`agent_app.py`, `Dockerfile`, `requirements.txt`) is untouched.
-
-## One-time setup
-
-**1. Start Qdrant**
+## 1. Python environment and packages
 ```powershell
-docker compose up -d qdrant
-```
-Check it at http://localhost:6333/dashboard
-
-**2. Install the packages**
-```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-agent.txt
 ```
-(If your computer has an NVIDIA GPU, run `pip install torch` instead of the first line.)
+(With an NVIDIA GPU, use `pip install torch` instead of the first `pip` line.)
 
-**3. Get product names (recommended)**
-Without this file, products show only as IDs like `B07XYZ...`.
+## 2. Create `.env`
 ```powershell
-Invoke-WebRequest -Uri "https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023/resolve/main/raw/meta_categories/meta_Appliances.jsonl" -OutFile "data\meta_Appliances.jsonl"
+Copy-Item .env.example .env
+notepad .env
 ```
+Fill in **one** LLM option (details are in `.env.example`):
 
-**4. Build the working sample** (scans 2.1M reviews twice; a few minutes)
+| Option | Lines in `.env` | Cost |
+|---|---|---|
+| OpenAI (default) | `OPENAI_API_KEY=sk-...` | paid, low cost |
+| Groq free tier | `LLM_MODEL=groq/openai/gpt-oss-20b` and `GROQ_API_KEY=gsk_...` (free key at console.groq.com/keys) | free tier |
+| Ollama (local) | `LLM_MODEL=ollama_chat/llama3.1` after `ollama pull llama3.1` | free |
+
+The old example `groq/llama-3.3-70b-versatile` no longer works: Groq retired that model for free and
+developer accounts on 16 August 2026 and recommends `openai/gpt-oss-20b` / `openai/gpt-oss-120b`.
+
+## 3. Download both Appliances files (about 1.1 GB)
+```powershell
+mkdir data -Force
+$base = "https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023/resolve/main/raw"
+Invoke-WebRequest -Uri "$base/review_categories/Appliances.jsonl" -OutFile "data\Appliances.jsonl"
+Invoke-WebRequest -Uri "$base/meta_categories/meta_Appliances.jsonl" -OutFile "data\meta_Appliances.jsonl"
+```
+`Appliances.jsonl` holds the reviews (2,128,605); `meta_Appliances.jsonl` holds the product names (94,327 products).
+
+## 4. Prepare the sample
 ```powershell
 python prepare_data.py
 ```
-This creates `data\appliances_sample.jsonl` (30 products, up to 1,000 reviews each) and prints the product list.
-For a quicker first test: `python prepare_data.py --top-products 10 --max-per-product 500`
+Defaults are the demo settings: the **10** most-reviewed products, up to **500** reviews each, keeping each
+product's real mix of 1–5 star reviews (`--sampling proportional`). If one rating group runs short, the unused
+slots are filled from the remaining reviews, so each product gets 500 reviews when it has that many.
+Other options: `--sampling balanced` (equal per star) or `--sampling negative` (complaint-heavy).
+Check the result with `python view_data.py`.
 
-**5. Score sentiment and load into Qdrant** (the first run downloads two models)
+## 5. Start Qdrant
+Open Docker Desktop and wait for "Engine running", then:
 ```powershell
-python index_reviews.py
+docker compose up -d qdrant
 ```
-On a laptop CPU, expect very roughly 20–40 minutes for 30,000 reviews; the smaller test sample takes a few minutes.
-Add `--recreate` if you re-run it after changing the sample.
+Check http://localhost:6333/dashboard.
 
-## Run the app
+## 6. Index the reviews
+```powershell
+python index_reviews.py --recreate
+```
+Scores sentiment and embeds every sampled review, then stores them in Qdrant. `--recreate` replaces any old
+collection (it never touches the downloaded files). The dashboard should then show the `reviews` collection with
+one point per sampled review.
 
-**Option A: on your computer (fastest while developing)**
+## 7. Launch Gradio
 ```powershell
 python app.py
 ```
-Open http://localhost:7860
+Open http://localhost:7860. The header figures are **sample statistics** (the indexed sample, not all Amazon reviews).
 
-**Option B: everything in Docker (for the final demo)**
+## Running with Docker Compose instead
+Docker Compose runs Qdrant and the app, but **the app container does not index the reviews by itself**:
+the `reviews` collection must exist before the app starts, or it stops with
+"Qdrant has no 'reviews' collection yet". Do steps 2–4 first (the container reads `.env` and `data/`), then:
 ```powershell
-docker compose up --build
+docker compose up -d qdrant                               # 1. database
+docker compose run --rm app python index_reviews.py       # 2. index inside the app container
+docker compose up --build app                             # 3. app -> http://localhost:7860
 ```
-Open http://localhost:7860. Inside Docker the app reaches Qdrant at `http://qdrant:6333` (set in `docker-compose.yml`).
-Your `.env` (with `OPENAI_API_KEY`) is passed in at run time and is never copied into the image.
+(Running `python index_reviews.py` on your computer in step 2 works too: Qdrant's port 6333 is published.)
+The index is saved in `qdrant_storage/`, so later you only need `docker compose up`.
+Stop everything with `docker compose down`.
 
-Stop everything with `docker compose down`. Your Qdrant data stays in the `qdrant_storage` folder.
+## Tests
+```powershell
+pip install pytest
+python -m pytest tests -q
+```
+The tests use fakes for the LLM and Qdrant, so they need no API key, no Docker and no downloaded data.
 
 ## How it meets "tools / loop / check"
-
-- **Tools:** `find_product`, `load_reviews`, `sentiment_summary`, `cluster_complaints`, `search_theme` (in `ReviewTools`).
-- **Loop:** any theme with fewer reviews than the slider value (default 8) is "thin". The agent writes new search
-  phrases, searches Qdrant, has DSPy verify which results really match, and repeats up to 3 rounds.
-  The "Agent steps" tab shows each round.
-- **Check:** `check_report()` confirms that every theme heading shows its review count, every theme cites at least 3 of its
-  own review IDs, and no cited ID is made up. A failed draft is rewritten; if it fails again, a template report is used.
-
-## Settings you can change in `.env`
-
-```
-OPENAI_MODEL=gpt-4o-mini
-MIN_EVIDENCE=8
-MAX_DIG_ROUNDS=3
-MAX_THEMES=6
-```
+- **Tools:** `find_product`, `load_reviews`, `sentiment_summary`, `cluster_complaints`, `search_theme`.
+- **Loop:** a theme with fewer *verified* reviews than the slider value (default 8) is thin; the agent searches
+  Qdrant for more, has the LLM verify them, and repeats up to 3 rounds.
+- **Check:** `check_report()` requires each published theme to have its own heading with its exact name and
+  unique verified review count, and at least 3 distinct bracketed citations from its own verified reviews.
+  Unknown IDs and IDs from another theme are rejected. Themes with fewer than 3 verified reviews after the loop
+  are left out and named under "Insufficient evidence". A failed draft is rewritten once; if it fails again,
+  a template report is used, checked by the same rules.
 
 ## Troubleshooting
-
-- `Connection refused ... 6333`: Qdrant isn't running. Run `docker compose up -d qdrant`.
-- App says no products are indexed: run step 5.
-- `OPENAI_API_KEY is not set`: add it to `.env`.
-- Docker build is slow the first time: it downloads PyTorch (about 200 MB, CPU version). Later builds reuse it.
+- `Cannot reach Qdrant at http://localhost:6333`: Docker Desktop is closed or Qdrant isn't running (step 5).
+- `Qdrant has no 'reviews' collection yet`: run steps 4 and 6.
+- `OPENAI_API_KEY is not set` (or `GROQ_API_KEY`): fill in `.env` (step 2).
