@@ -104,7 +104,7 @@ def good_report(**kw):
 
 
 def make_agent(tools, name=default_name, verify=verify_by_topic, write=good_report,
-               focus="complaints", expand=None):
+               focus="complaints", expand=None, dedupe=None):
     agent = fa.FeedbackAnalyst.__new__(fa.FeedbackAnalyst)   # skip the real LLM setup
     agent.tools = tools
     agent.parse = Recorder(lambda **kw: NS(product_query="coffee maker", focus=focus, plan="test plan"))
@@ -112,6 +112,7 @@ def make_agent(tools, name=default_name, verify=verify_by_topic, write=good_repo
     agent.verify = Recorder(verify)
     agent.expand = Recorder(expand or (lambda **kw: NS(new_queries=[f"{topic_of(kw['theme_name'])} more"])))
     agent.write = Recorder(write)
+    agent.dedupe = Recorder(dedupe or (lambda **kw: NS(duplicate_groups=[])))
     return agent
 
 
@@ -359,3 +360,60 @@ def test_namer_is_told_which_names_are_taken():
     agent.run("Why do customers dislike it?", min_evidence=3)
     others = [call["other_themes"] for call in agent.name_theme.calls]
     assert others[0] == "none" and others[1] in ("leak problems", "noise problems")
+
+
+def test_word_forms_count_as_the_same_word():
+    assert fa._name_words("Easy to Install and Clean") == fa._name_words("easy installation & cleaning")
+    assert fa._name_words("Leaks water from base") == fa._name_words("Water leaking from the base")
+
+
+def test_llm_duplicate_check_merges_differently_worded_themes():
+    a = theme("Easy to Install and Clean", [rid(1), rid(2), rid(3), rid(4)])
+    b = theme("Simple installation and cleaning", [rid(4), rid(5), rid(6)])     # different words: rules miss it
+    c = theme("Strong suction to the counter", [rid(9), rid(10), rid(11)])
+    for t in (a, b, c):
+        t.kind = "strength"
+    # the LLM answers with the duplicate group, plus junk that must be ignored
+    agent = make_agent(FakeTools([], OrthogonalEmbedder(["x"])),
+                       dedupe=lambda **kw: NS(duplicate_groups=[[1, 0], [2], [7, 8], ["x", 1]]))
+    assert len(agent._merge_duplicates([a, b, c], lambda m: None)) == 3      # rules alone don't merge
+    merged = agent._llm_dedupe([a, b, c], {"title": "Stove gap covers"}, lambda m: None)
+    assert [t.name for t in merged] == ["Easy to Install and Clean", "Strong suction to the counter"]
+    assert merged[0].count == 6                                              # rid(4) counted once
+    sent = json.loads(agent.dedupe.calls[0]["themes"])
+    assert [t["index"] for t in sent] == [0, 1, 2] and all("examples" in t for t in sent)
+
+
+def test_llm_duplicate_check_never_merges_strength_into_weakness():
+    a, b = theme("Easy to clean", [rid(1), rid(2), rid(3)]), theme("Hard to clean", [rid(4), rid(5), rid(6)])
+    a.kind, b.kind = "strength", "weakness"
+    agent = make_agent(FakeTools([], OrthogonalEmbedder(["x"])), dedupe=lambda **kw: NS(duplicate_groups=[[0, 1]]))
+    assert len(agent._llm_dedupe([a, b], {"title": "P"}, lambda m: None)) == 2
+
+
+def test_no_review_is_cited_under_two_themes_when_avoidable():
+    shared = [rid(1), rid(2), rid(3)]
+    rows = {i: {"rating": 5.0, "text": "x", "helpful_vote": 100} for i in shared}     # most helpful: both want them
+    a = theme("Fits perfectly", shared + [rid(4), rid(5), rid(6)], rows)
+    b = theme("Easy to wipe clean", shared + [rid(7), rid(8)], rows)
+    fa.FeedbackAnalyst._assign_citations([a, b])
+    assert len(set(a.cite_ids())) == 3 and len(set(b.cite_ids())) == 3
+    assert not set(a.cite_ids()) & set(b.cite_ids())
+    assert set(a.cite_ids()) <= set(a.review_ids) and set(b.cite_ids()) <= set(b.review_ids)
+
+
+def test_end_to_end_duplicate_clusters_become_one_theme():
+    rows = [review(i, "leak") for i in range(30)] + [review(100 + i, "noise") for i in range(30)]
+
+    def name(**kw):   # the LLM gives both clusters overlapping names in a different order
+        first = json.loads(kw["reviews"])[0]["text"].split()[0]
+        title = "Leaks and noise" if first == "leak" else "Noise and leaks"
+        return NS(theme_name=title, description="d", kind="weakness", search_queries=[first])
+
+    def verify(**kw):
+        return NS(matching_ids=[c["review_id"] for c in json.loads(kw["candidates"])])
+
+    agent = make_agent(FakeTools(rows, FakeEmbedder(["leak", "noise"])), name=name, verify=verify)
+    res = agent.run("Why do customers dislike it?", min_evidence=3)
+    assert len(res["themes"]) == 1 and res["themes"][0]["reviews"] == 60
+    assert any("Merged duplicate theme" in t for t in res["trace"])
